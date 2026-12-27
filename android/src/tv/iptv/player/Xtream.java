@@ -98,6 +98,11 @@ final class Xtream {
                 + enc(App.prefs.getString("pass", "")) + "/" + id + "." + ext;
     }
 
+    /** "ts" or "m3u8": what was chosen in Settings, else what the subscription allows. */
+    static String liveFormat() {
+        return App.prefs.getString("live_fmt", App.prefs.getBoolean("acct_ts", true) ? "ts" : "m3u8");
+    }
+
     static String liveUrl(long id, String fmt) { return path("live", id, fmt); }
 
     static String vodUrl(long id, String ext) { return path("movie", id, ext == null || ext.isEmpty() ? "mp4" : ext); }

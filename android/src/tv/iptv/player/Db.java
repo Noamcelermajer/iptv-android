@@ -269,6 +269,15 @@ final class Db extends SQLiteOpenHelper {
         return query(kind, "SELECT " + COLS + " FROM item WHERE kind=? AND IFNULL(cat,'') NOT IN " + HIDDEN + order(kind), k, k);
     }
 
+    /** One page of a category, or with no category of everything visible. Without the channels that only divide a list. */
+    List<Item> page(int kind, String cat, int limit, int offset) {
+        String k = String.valueOf(kind);
+        String real = kind == App.LIVE ? " AND name NOT LIKE '##%' AND name NOT LIKE '==%' AND name NOT LIKE '**%' AND name NOT LIKE '~~%'" : "";
+        String end = real + order(kind) + ", id LIMIT " + limit + " OFFSET " + offset;
+        String from = "SELECT " + COLS + " FROM item WHERE kind=? AND ";
+        return cat != null ? query(kind, from + "cat=?" + end, k, cat) : query(kind, from + "IFNULL(cat,'') NOT IN " + HIDDEN + end, k, k);
+    }
+
     List<Item> newest(int kind, int limit) {
         String k = String.valueOf(kind);
         return query(kind, "SELECT " + COLS + " FROM item WHERE kind=? AND IFNULL(cat,'') NOT IN " + HIDDEN
