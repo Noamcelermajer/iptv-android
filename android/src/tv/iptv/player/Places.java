@@ -166,6 +166,7 @@ final class Places {
     /** The name of a channel without the country in front of it: "FR - 6TER HD", "FR: 6TER HD" and "|FR| 6TER HD" are "6TER HD". */
     static String title(String name) {
         if (name == null) return "";
+        if (name.contains(".265")) name = name.replaceAll("(?i)\\bh\\.265\\b", "HEVC");
         int n = name.length(), from = 0;
         while (from < n && !Character.isLetterOrDigit(name.charAt(from))) from++;
         int to = from;
@@ -207,5 +208,47 @@ final class Places {
             i = end;
         }
         return out.toString();
+    }
+
+    /** What the last words of a name can say of its picture, the best first. A name that says nothing is as "HD". */
+    private static final List<Set<String>> PICTURES = Arrays.asList(words("4k uhd 8k 3840p 2160p"), words("fhd 1080p"), words("hd 720p 50fps 60fps raw"), words("hevc h265 x265"), words("sd lq 480p 576p"));
+    private static final int PLAIN = 2;
+
+    private static Set<String> words(String all) { return new HashSet<>(Arrays.asList(all.split(" "))); }
+
+    /** "6TER FHD", "6TER HEVC" and "6TER SD" are the same channel: this is the same of all of them, and what they are sorted by. */
+    static String channel(String name) { return sortKey(plain(name)); }
+
+    /** How good the picture is by the name: less is better. */
+    static int picture(String name) {
+        String title = title(name), rest = title.substring(plain(name).length());
+        int worst = -1;
+        for (String word : rest.toLowerCase(Locale.ROOT).split("[^a-z0-9]+")) {
+            for (int i = 0; i < PICTURES.size(); i++) if (PICTURES.get(i).contains(word)) worst = Math.max(worst, i);
+        }
+        return worst < 0 ? PLAIN : worst;
+    }
+
+    /** What the name says of its picture: "FHD". */
+    static String pictureWords(String name) {
+        return title(name).substring(plain(name).length()).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+    }
+
+    /** The title without the words for the picture at its end, and the signs behind them. */
+    private static String plain(String name) {
+        String s = title(name);
+        int end = s.length();
+        while (true) {
+            int to = end;
+            while (to > 0 && !Character.isLetterOrDigit(s.charAt(to - 1)) && s.charAt(to - 1) != '+' && s.charAt(to - 1) != ')') to--;
+            int from = to;
+            while (from > 0 && Character.isLetterOrDigit(s.charAt(from - 1))) from--;
+            String word = s.substring(from, to).toLowerCase(Locale.ROOT);
+            boolean says = false;
+            for (Set<String> some : PICTURES) says |= some.contains(word);
+            // (Something has to be left: a channel can be called "4K".)
+            if (!says || s.substring(0, from).trim().isEmpty()) return s.substring(0, to);
+            end = from;
+        }
     }
 }

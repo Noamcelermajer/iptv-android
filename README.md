@@ -100,7 +100,8 @@ id is not found. To learn the title of an IMDb id, the addon asks Cinemeta, Stre
 
 Live channels come as one list for each country, read from the provider's category names ("EU | FR | NEWS"
 is the group News of France), with the channels by name. What belongs to no country is under VIP, under its
-region (Arabic, Africa) or under Other. Placeholders without an event ("NO EVENT") are left out.
+region (Arabic, Africa) or under Other. A channel that is there as FHD, HEVC and SD stands in the list once, and has
+the others as sources. Placeholders without an event ("NO EVENT") are left out.
 
 The addon is off until you turn it on. While it is on, a small server runs on `127.0.0.1:7117`, also
 after a restart of the device. It cannot be reached from the network, and its address contains a random

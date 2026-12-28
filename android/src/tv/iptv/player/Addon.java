@@ -384,15 +384,32 @@ final class Addon {
         }
         Item it = item(kind, id);
         if (it != null && kind == App.LIVE) {
-            String first = Xtream.liveFormat();
-            for (String fmt : new String[]{first, "ts".equals(first) ? "m3u8" : "ts"}) {
-                out.put(stream("ts".equals(fmt) ? "MPEG-TS" : "HLS", Xtream.liveUrl(it.id, fmt), null));
-            }
+            String first = Xtream.liveFormat(), other = "ts".equals(first) ? "m3u8" : "ts";
+            List<Item> qualities = qualities(it);
+            // The one that was asked for, then the same channel in its other qualities.
+            out.put(live(it, first));
+            for (Item q : qualities) if (q.id != it.id && out.length() < VERSIONS) out.put(live(q, first));
+            out.put(live(it, other));
         } else if (it != null && kind == App.VOD) {
             String ext = it.ext == null || it.ext.isEmpty() ? "mp4" : it.ext;
             out.put(stream(ext.toUpperCase(Locale.ROOT), Xtream.vodUrl(it.id, ext), null));
         }
         return new JSONObject().put("streams", out);
+    }
+
+    private static JSONObject live(Item it, String format) throws Exception {
+        String picture = Places.pictureWords(it.name), as = "ts".equals(format) ? "MPEG-TS" : "HLS";
+        return stream(picture.isEmpty() ? as : picture + "  \u00b7  " + as, Xtream.liveUrl(it.id, format), null);
+    }
+
+    /** The same channel in other qualities, among the channels of its country. */
+    private static List<Item> qualities(Item it) {
+        Places.Place place = places().get(it.cat);
+        Map<String, List<String>> land = place == null ? null : lands(cats(App.LIVE)).get(place.land);
+        if (land == null) return new ArrayList<>();
+        List<String> cats = new ArrayList<>();
+        for (List<String> some : land.values()) cats.addAll(some);
+        return App.db.qualities(it, cats);
     }
 
     /** What the library has of a film ("tt15239678") or an episode ("tt0903747", "1", "2") that a player knows by its IMDb id. */

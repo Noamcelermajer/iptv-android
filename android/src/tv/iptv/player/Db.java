@@ -301,26 +301,51 @@ final class Db extends SQLiteOpenHelper {
         return cat != null ? query(kind, from + "cat=?" + end, k, cat) : query(kind, from + "IFNULL(cat,'') NOT IN " + HIDDEN + end, k, k);
     }
 
-    /** The channels of these categories by name: their ids. Without those that are none. */
+    /** The channels of these categories by name: their ids. Without those that are none; of one that is there in several qualities the best. */
     long[] byName(List<String> cats) {
-        StringBuilder in = new StringBuilder();
-        for (int i = 0; i < cats.size(); i++) in.append(i == 0 ? "?" : ",?");
-        ArrayList<Item> all = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT id,name FROM item WHERE kind=0 AND cat IN (" + in + ")" + REAL, cats.toArray(new String[0]))) {
-            while (c.moveToNext()) {
-                Item it = new Item();
-                it.id = c.getLong(0);
-                it.name = Places.sortKey(c.getString(1));
-                all.add(it);
-            }
+        ArrayList<Item> all = named(cats, "");
+        for (Item it : all) {
+            it.num = Places.picture(it.name);
+            it.name = Places.channel(it.name);
         }
         java.util.Collections.sort(all, (a, b) -> {
             int by = a.name.compareTo(b.name);
-            return by != 0 ? by : Long.compare(a.id, b.id);
+            return by != 0 ? by : a.num != b.num ? Long.compare(a.num, b.num) : Long.compare(a.id, b.id);
         });
         long[] ids = new long[all.size()];
-        for (int i = 0; i < ids.length; i++) ids[i] = all.get(i).id;
-        return ids;
+        int n = 0;
+        for (int i = 0; i < ids.length; i++) if (i == 0 || !all.get(i).name.equals(all.get(i - 1).name)) ids[n++] = all.get(i).id;
+        return java.util.Arrays.copyOf(ids, n);
+    }
+
+    /** A channel in all its qualities, the best first; only those of these categories. */
+    List<Item> qualities(Item of, List<String> cats) {
+        String channel = Places.channel(of.name);
+        ArrayList<Item> out = new ArrayList<>();
+        String word = "";
+        for (String w : Places.title(of.name).split("[^A-Za-z0-9]+")) if (w.length() > word.length()) word = w;
+        for (Item it : named(cats, " AND name LIKE '%" + word + "%'")) if (it.id == of.id || Places.channel(it.name).equals(channel)) out.add(it);
+        java.util.Collections.sort(out, (a, b) -> {
+            int by = Places.picture(a.name) - Places.picture(b.name);
+            return by != 0 ? by : Long.compare(a.id, b.id);
+        });
+        return out;
+    }
+
+    /** Only with their ids and names. */
+    private ArrayList<Item> named(List<String> cats, String and) {
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < cats.size(); i++) in.append(i == 0 ? "?" : ",?");
+        ArrayList<Item> all = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT id,name FROM item WHERE kind=0 AND cat IN (" + in + ")" + REAL + and, cats.toArray(new String[0]))) {
+            while (c.moveToNext()) {
+                Item it = new Item();
+                it.id = c.getLong(0);
+                it.name = c.getString(1);
+                all.add(it);
+            }
+        }
+        return all;
     }
 
     /** These items, in this order. */
