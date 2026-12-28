@@ -9,12 +9,15 @@ import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -32,6 +35,8 @@ final class Addon {
     private static final String[] TYPES = {"tv", "movie", "series"};
     private static final String[] PREFIX = {LIVE_ID, MOVIE_ID, SERIES_ID};
     private static final String LIBRARY = "iptv-library", FAVOURITES = "iptv-favourites";
+    /** A list of channels for each country: its name in small letters behind this. Its groups are the genres, the first of them is all of it. */
+    private static final String LAND = "iptv-live-", ALL = "All";
     private static final long STALE = 12 * 3600000L, RETRY = 30 * 60000L;
     /** Where the players' lists come from: it says which title an IMDb id is. */
     private static final String TITLES = "https://v3-cinemeta.strem.io/meta/";
@@ -42,6 +47,36 @@ final class Addon {
 
     private static final AtomicBoolean refreshing = new AtomicBoolean();
     private static volatile long refreshTried;
+    /** The visible categories of each kind, and the channels of the lists asked for last: a player asks page by page. */
+    private static final Kept<List<Cat>> cats = new Kept<>(TYPES.length);
+    private static final Kept<long[]> sorted = new Kept<>(8);
+
+    /** What was read from the library, until its categories change. */
+    private static final class Kept<T> extends LinkedHashMap<Object, T> {
+        private final int most;
+        private int of = -1;
+
+        Kept(int most) {
+            super(16, 0.75f, true);
+            this.most = most;
+        }
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Object, T> eldest) { return size() > most; }
+
+        synchronized T get(Object key, Callable<T> read) {
+            int now = App.db.catChanges;
+            if (of != now) clear();
+            of = now;
+            T there = get(key);
+            if (there != null) return there;
+            try { there = read.call(); } catch (Exception e) { throw new IllegalStateException(e); }
+            put(key, there);
+            return there;
+        }
+    }
+
+    private static List<Cat> cats(int kind) { return cats.get(kind, () -> App.db.cats(kind, false)); }
 
     private Addon() {}
 
@@ -61,6 +96,20 @@ final class Addon {
             case "stream": return streams(kind, id);
             default: return null;
         }
+    }
+
+    /** What an answer lists, by name only. */
+    static String names(JSONObject answer) {
+        StringBuilder out = new StringBuilder();
+        for (String of : new String[]{"catalogs", "metas", "streams"}) {
+            JSONArray list = answer == null ? null : answer.optJSONArray(of);
+            for (int i = 0; list != null && i < list.length(); i++) {
+                JSONObject o = list.optJSONObject(i);
+                out.append(o.optString("type")).append('\t').append(o.optString("id").startsWith(LAND) ? o.optString("id") : "").append('\t').append(o.optString("name").replace('\n', ' ')).append('\t')
+                        .append((o.optString("title") + o.optString("description")).replace('\n', '/')).append(o.has("genres") ? o.opt("genres") : "").append('\n');
+            }
+        }
+        return out.toString();
     }
 
     private static int kind(String type) {
@@ -85,12 +134,23 @@ final class Addon {
             for (int kind = 0; kind < TYPES.length; kind++) {
                 if (!App.db.favs(kind).isEmpty()) catalogs.put(catalog(kind, FAVOURITES, "IPTV Favourites", null));
             }
-            for (int kind = 0; kind < TYPES.length; kind++) {
+            List<Cat> live = cats(App.LIVE);
+            if (!live.isEmpty()) {
+                catalogs.put(catalog(App.LIVE, LIBRARY, "All channels", new JSONArray()));
+                for (Map.Entry<String, Map<String, List<String>>> land : lands(live).entrySet()) {
+                    JSONArray groups = new JSONArray().put(ALL);
+                    if (land.getValue().size() > 1) for (String group : land.getValue().keySet()) groups.put(group);
+                    // The genre is a must: so the start page of a player does not get a row for every country.
+                    JSONArray extra = new JSONArray().put(new JSONObject().put("name", "genre").put("isRequired", true).put("options", groups)).put(new JSONObject().put("name", "skip"));
+                    catalogs.put(new JSONObject().put("type", TYPES[App.LIVE]).put("id", landId(land.getKey())).put("name", land.getKey()).put("extra", extra));
+                }
+            }
+            for (int kind = App.VOD; kind < TYPES.length; kind++) {
                 Map<String, String> genres = genres(kind);
                 if (!genres.isEmpty()) catalogs.put(catalog(kind, LIBRARY, "IPTV", new JSONArray(genres.keySet())));
             }
         }
-        JSONArray types = new JSONArray(java.util.Arrays.asList(TYPES));
+        JSONArray types = new JSONArray(Arrays.asList(TYPES));
         JSONArray prefixes = new JSONArray().put("iptv:");
         return new JSONObject()
                 .put("id", "tv.iptv.player.addon")
@@ -110,15 +170,46 @@ final class Addon {
     private static JSONObject catalog(int kind, String id, String name, JSONArray genres) throws JSONException {
         JSONArray extra = new JSONArray().put(new JSONObject().put("name", "skip"));
         if (genres != null) {
-            extra.put(new JSONObject().put("name", "genre").put("options", genres));
+            if (genres.length() > 0) extra.put(new JSONObject().put("name", "genre").put("options", genres));
             extra.put(new JSONObject().put("name", "search"));
         }
         return new JSONObject().put("type", TYPES[kind]).put("id", id).put("name", name).put("extra", extra);
     }
 
+    private static String landId(String land) { return LAND + App.norm(land).replaceAll("[^\\p{L}\\p{N}]+", "-"); }
+
+    /** Country → group → ids of its categories. The countries by name, behind what is of no country; the groups in the app's own order. */
+    private static Map<String, Map<String, List<String>>> lands(List<Cat> live) {
+        TreeMap<String, Map<String, List<String>>> out = new TreeMap<>((a, b) -> {
+            int first = Boolean.compare(Places.VIP.equals(b), Places.VIP.equals(a)), last = Boolean.compare(Places.OTHER.equals(a), Places.OTHER.equals(b));
+            return first != 0 ? first : last != 0 ? last : a.compareToIgnoreCase(b);
+        });
+        for (Cat c : live) {
+            Places.Place p = Places.of(c.name);
+            // (A group that calls itself as the list of all does is no list of its own.)
+            String group = ALL.equalsIgnoreCase(p.group) ? "General" : p.group;
+            out.computeIfAbsent(p.land, k -> new LinkedHashMap<>()).computeIfAbsent(group, k -> new ArrayList<>()).add(c.id);
+        }
+        return out;
+    }
+
+    /** The channels of a country, or of one of its groups, by name. */
+    private static List<Item> channels(String id, String group, int skip) {
+        for (Map.Entry<String, Map<String, List<String>>> land : lands(cats(App.LIVE)).entrySet()) {
+            if (!landId(land.getKey()).equals(id)) continue;
+            List<String> cats = new ArrayList<>();
+            if (group == null || ALL.equals(group)) for (List<String> some : land.getValue().values()) cats.addAll(some);
+            else if (land.getValue().containsKey(group)) cats.addAll(land.getValue().get(group));
+            if (cats.isEmpty()) break;
+            long[] ids = sorted.get(cats, () -> App.db.byName(cats));
+            return App.db.items(App.LIVE, Arrays.copyOfRange(ids, Math.min(skip, ids.length), Math.min(skip + PAGE, ids.length)));
+        }
+        return new ArrayList<>();
+    }
+
     /** Label → category id of the visible categories, in the app's own order. Every label is there once. */
     private static Map<String, String> genres(int kind) {
-        List<Cat> cats = App.db.cats(kind, false);
+        List<Cat> cats = cats(kind);
         HashMap<String, Integer> seen = new HashMap<>();
         for (Cat c : cats) seen.merge(Groups.clean(kind, c.name), 1, Integer::sum);
         LinkedHashMap<String, String> out = new LinkedHashMap<>();
@@ -138,13 +229,28 @@ final class Addon {
         if (App.signedIn()) {
             refreshIfStale();
             int skip = (int) Math.max(0, Xtream.num(extra.get("skip")));
-            for (Item it : page(kind, id, extra, skip)) if (!it.divider()) metas.put(preview(it));
+            Map<String, Places.Place> places = kind == App.LIVE ? places() : null;
+            for (Item it : page(kind, id, extra, skip)) {
+                if (it.divider()) continue;
+                JSONObject o = preview(it);
+                // Under a channel: its group in the list of a country, else its country.
+                Places.Place p = places == null ? null : places.get(it.cat);
+                if (p != null) o.put("genres", new JSONArray().put(id.startsWith(LAND) ? p.group : p.land));
+                metas.put(o);
+            }
         }
         return new JSONObject().put("metas", metas);
     }
 
+    private static Map<String, Places.Place> places() {
+        HashMap<String, Places.Place> out = new HashMap<>();
+        for (Cat c : cats(App.LIVE)) out.put(c.id, Places.of(c.name));
+        return out;
+    }
+
     private static List<Item> page(int kind, String id, Map<String, String> extra, int skip) {
         if (FAVOURITES.equals(id)) return slice(App.db.favs(kind), skip);
+        if (kind == App.LIVE && id.startsWith(LAND)) return channels(id, extra.get("genre"), skip);
         if (!LIBRARY.equals(id)) return new java.util.ArrayList<>();
         String search = extra.get("search"), genre = extra.get("genre");
         if (search != null) return skip > 0 ? new java.util.ArrayList<>() : App.db.search(kind, search, PAGE);
@@ -161,7 +267,7 @@ final class Addon {
         JSONObject o = new JSONObject()
                 .put("id", PREFIX[it.kind] + it.id)
                 .put("type", TYPES[it.kind])
-                .put("name", it.kind == App.LIVE ? it.name : Names.title(it.name))
+                .put("name", it.kind == App.LIVE ? Places.title(it.name) : Names.title(it.name))
                 .put("posterShape", it.kind == App.LIVE ? "square" : "poster");
         if (web(it.icon)) o.put("poster", it.icon);
         if (it.kind != App.LIVE && it.rating > 0 && it.rating <= 10) o.put("imdbRating", rating(it.rating));

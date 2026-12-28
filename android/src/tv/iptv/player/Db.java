@@ -116,6 +116,7 @@ final class Db extends SQLiteOpenHelper {
             d.setTransactionSuccessful();
         } finally {
             d.endTransaction();
+            catChanges++;
         }
     }
 
@@ -161,6 +162,7 @@ final class Db extends SQLiteOpenHelper {
                 if (ok) d.setTransactionSuccessful();
             } finally {
                 d.endTransaction();
+                catChanges++;
             }
         }
     }
@@ -193,6 +195,7 @@ final class Db extends SQLiteOpenHelper {
         SQLiteDatabase d = getWritableDatabase();
         d.execSQL("INSERT OR IGNORE INTO catflag(kind,id) VALUES(?,?)", new Object[]{kind, id});
         d.execSQL("UPDATE catflag SET hidden=?, pinned=? WHERE kind=? AND id=?", new Object[]{hidden ? 1 : 0, pinned ? 1 : 0, kind, id});
+        catChanges++;
     }
 
     /** Re-derives which categories are switched off by the language, region and adult settings. */
@@ -219,6 +222,7 @@ final class Db extends SQLiteOpenHelper {
             d.setTransactionSuccessful();
         } finally {
             d.endTransaction();
+            catChanges++;
         }
     }
 
@@ -281,13 +285,53 @@ final class Db extends SQLiteOpenHelper {
         return query(kind, "SELECT " + COLS + " FROM item WHERE kind=? AND IFNULL(cat,'') NOT IN " + HIDDEN + order(kind), k, k);
     }
 
-    /** One page of a category, or with no category of everything visible. Without the channels that only divide a list. */
+    /** No channels: what only divides a list, and the places kept for an event while there is none. */
+    private static final String REAL = " AND name NOT LIKE '##%' AND name NOT LIKE '==%' AND name NOT LIKE '**%' AND name NOT LIKE '~~%' AND name NOT LIKE '%NO EVENT%' AND name NOT LIKE '%NO MATCH%'";
+
+    /** Counts the changes of the categories: new ones, hidden ones. */
+    volatile int catChanges;
+
+    /** One page of a category, or with no category of everything visible. Without the channels that are none. */
     List<Item> page(int kind, String cat, int limit, int offset) {
         String k = String.valueOf(kind);
-        String real = kind == App.LIVE ? " AND name NOT LIKE '##%' AND name NOT LIKE '==%' AND name NOT LIKE '**%' AND name NOT LIKE '~~%'" : "";
-        String end = real + order(kind) + ", id LIMIT " + limit + " OFFSET " + offset;
+        String real = kind == App.LIVE ? REAL : "";
+        // (Many titles can have the same date. The newer of them has the higher id, and the index has them in this order.)
+        String end = real + (kind == App.LIVE ? order(kind) + ", id" : " ORDER BY added DESC, id DESC") + " LIMIT " + limit + " OFFSET " + offset;
         String from = "SELECT " + COLS + " FROM item WHERE kind=? AND ";
         return cat != null ? query(kind, from + "cat=?" + end, k, cat) : query(kind, from + "IFNULL(cat,'') NOT IN " + HIDDEN + end, k, k);
+    }
+
+    /** The channels of these categories by name: their ids. Without those that are none. */
+    long[] byName(List<String> cats) {
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < cats.size(); i++) in.append(i == 0 ? "?" : ",?");
+        ArrayList<Item> all = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT id,name FROM item WHERE kind=0 AND cat IN (" + in + ")" + REAL, cats.toArray(new String[0]))) {
+            while (c.moveToNext()) {
+                Item it = new Item();
+                it.id = c.getLong(0);
+                it.name = Places.sortKey(c.getString(1));
+                all.add(it);
+            }
+        }
+        java.util.Collections.sort(all, (a, b) -> {
+            int by = a.name.compareTo(b.name);
+            return by != 0 ? by : Long.compare(a.id, b.id);
+        });
+        long[] ids = new long[all.size()];
+        for (int i = 0; i < ids.length; i++) ids[i] = all.get(i).id;
+        return ids;
+    }
+
+    /** These items, in this order. */
+    List<Item> items(int kind, long[] ids) {
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < ids.length; i++) in.append(i == 0 ? "" : ",").append(ids[i]);
+        java.util.HashMap<Long, Item> found = new java.util.HashMap<>();
+        for (Item it : query(kind, "SELECT " + COLS + " FROM item WHERE kind=? AND id IN (" + in + ")", String.valueOf(kind))) found.put(it.id, it);
+        ArrayList<Item> out = new ArrayList<>();
+        for (long id : ids) if (found.containsKey(id)) out.add(found.get(id));
+        return out;
     }
 
     List<Item> newest(int kind, int limit) {
@@ -488,5 +532,6 @@ final class Db extends SQLiteOpenHelper {
     void wipe() {
         SQLiteDatabase d = getWritableDatabase();
         for (String t : new String[]{"cat", "catflag", "item", "fav", "recent", "prog"}) d.execSQL("DELETE FROM " + t);
+        catChanges++;
     }
 }

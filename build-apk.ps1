@@ -138,8 +138,8 @@ if (Test-Path $UnalignedApk) { Remove-Item -Force $UnalignedApk }
     --java (Join-Path $BuildDir "gen") `
     --min-sdk-version 26 `
     --target-sdk-version 35 `
-    --version-code 4 `
-    --version-name "2.2.0" `
+    --version-code 5 `
+    --version-name "2.3.0" `
     --auto-add-overlay `
     $ResZip
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed with exit code $LASTEXITCODE" }

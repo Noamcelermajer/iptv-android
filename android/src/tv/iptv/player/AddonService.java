@@ -11,7 +11,11 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.SystemClock;
 import android.util.Log;
+
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
 
 /** Keeps the addon server up while another app plays from it. Off until it is turned on in Settings. */
 public class AddonService extends Service {
@@ -66,6 +70,30 @@ public class AddonService extends Service {
 
     @Override
     public IBinder onBind(Intent intent) { return null; }
+
+    /**
+     * For {@code adb shell dumpsys activity service tv.iptv.player}: how the provider names its categories, or with the
+     * path of a request ("catalog tv iptv-live-france genre=All") the names in the answer. No account, no address.
+     */
+    @Override
+    protected void dump(FileDescriptor fd, PrintWriter out, String[] args) {
+        if (args != null && args.length > 0) {
+            StringBuffer said = new StringBuffer("no answer in time");
+            Thread asks = new Thread(() -> {
+                long from = SystemClock.elapsedRealtime();
+                String names;
+                try { names = Addon.names(Addon.answer("", args)); } catch (Exception e) { names = e.getClass().getSimpleName(); }
+                said.replace(0, said.length(), (SystemClock.elapsedRealtime() - from) + " ms\n" + names);
+            });
+            asks.start();
+            try { asks.join(8000); } catch (InterruptedException ignored) { }
+            out.println(said);
+            return;
+        }
+        for (int kind = App.LIVE; kind <= App.SERIES; kind++) {
+            for (Cat c : App.db.cats(kind, true)) out.println(kind + "\t" + c.count + "\t" + (c.hidden || c.off ? "-" : "+") + "\t" + c.name);
+        }
+    }
 
     /** After a restart of the device or an update of the app. */
     public static class Starter extends BroadcastReceiver {

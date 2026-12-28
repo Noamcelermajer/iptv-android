@@ -98,6 +98,10 @@ your subscription has of it stands there as **IPTV**, next to the other addons. 
 at The Movie Database where your provider sends one, else by title and year. A translated title without that
 id is not found. To learn the title of an IMDb id, the addon asks Cinemeta, Stremio's public title list.
 
+Live channels come as one list for each country, read from the provider's category names ("EU | FR | NEWS"
+is the group News of France), with the channels by name. What belongs to no country is under VIP, under its
+region (Arabic, Africa) or under Other. Placeholders without an event ("NO EVENT") are left out.
+
 The addon is off until you turn it on. While it is on, a small server runs on `127.0.0.1:7117`, also
 after a restart of the device. It cannot be reached from the network, and its address contains a random
 secret, because stream links include your subscription's username and password. The IPTV app must stay
@@ -119,6 +123,7 @@ android/
     Img.java, Epg.java      image cache and programme guide
     Qr.java                 QR encoder for phone pairing
     Addon*.java             Stremio addon: answers, local HTTP server, service that keeps it running
+    Places.java             Which country and group a live category is, and how channels are sorted
 build-apk.ps1               aapt2 -> javac -> d8 -> zipalign -> apksigner
 ```
 
