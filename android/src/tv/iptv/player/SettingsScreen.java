@@ -16,9 +16,9 @@ import java.util.Set;
 
 /** The handful of things worth changing, plus what the subscription looks like. */
 final class SettingsScreen extends Screen {
-    private static final int REFRESH = 0, LANGS = 1, REGIONS = 2, ADULT = 3, HIDDEN = 4, FORMAT = 5, HISTORY = 6, SIGN_OUT = 7;
+    private static final int REFRESH = 0, LANGS = 1, REGIONS = 2, ADULT = 3, HIDDEN = 4, FORMAT = 5, ADDON = 6, HISTORY = 7, SIGN_OUT = 8;
     private static final String[] LABELS = {"Refresh Library", "Movie & Series Languages", "Live TV Regions", "Adult Content",
-            "Hidden Categories", "Live Stream Format", "Clear Watch History", "Sign Out"};
+            "Hidden Categories", "Live Stream Format", "Stremio Addon", "Clear Watch History", "Sign Out"};
     private RList list;
     private TextView account;
     private final String[] trail = new String[LABELS.length];
@@ -44,7 +44,7 @@ final class SettingsScreen extends Screen {
             @Override public View create(RList l) { return new RowCell(a); }
 
             @Override public void bind(View v, int pos) {
-                ((RowCell) v).set(null, false, null, LABELS[pos], null, trail[pos], Glyph.NONE, -1);
+                ((RowCell) v).set(null, false, null, pos == ADDON ? addonLabel() : LABELS[pos], null, trail[pos], Glyph.NONE, -1);
             }
 
             @Override public void state(View v, float f, boolean sel) { ((RowCell) v).state(f, false); }
@@ -100,6 +100,7 @@ final class SettingsScreen extends Screen {
                 trail[ADULT] = App.prefs.getBoolean("adult", false) ? "Shown" : "Hidden";
                 trail[HIDDEN] = hidden == 0 ? "None" : String.valueOf(hidden);
                 trail[FORMAT] = "ts".equals(a.liveFormat()) ? "MPEG-TS" : "HLS";
+                trail[ADDON] = AddonService.enabled() ? "On" : "Off";
                 list.rebind();
                 account.setText(summary(live, vod, ser));
             });
@@ -138,7 +139,7 @@ final class SettingsScreen extends Screen {
         sb.append(Ui.count(live)).append(" channels\n");
         sb.append(Ui.count(vod)).append(" movies\n");
         sb.append(Ui.count(series)).append(" series\n\n");
-        sb.append("IPTV 2.0");
+        sb.append("IPTV 2.1");
         return sb;
     }
 
@@ -174,6 +175,9 @@ final class SettingsScreen extends Screen {
                 list.rebind(FORMAT);
                 break;
             }
+            case ADDON:
+                showAddon();
+                break;
             case HISTORY: {
                 List<Sheet.Option> o = new ArrayList<>();
                 o.add(new Sheet.Option("Clear History", () -> App.bg(() -> {
@@ -194,6 +198,27 @@ final class SettingsScreen extends Screen {
                 a.sheet.show("Sign out?", "Your favourites and watch history on this TV will be removed.", o, 1);
             }
         }
+    }
+
+    /** The player's own name, where there is one: who looks for it does not think of an addon. */
+    private String addonLabel() {
+        List<String> players = a.addonPlayerNames();
+        return players.size() == 1 ? "Watch in " + players.get(0) : LABELS[ADDON];
+    }
+
+    private void showAddon() {
+        List<Sheet.Option> o = a.addonPlayers(() -> setAddon(true));
+        boolean players = !o.isEmpty();
+        boolean on = AddonService.enabled();
+        o.add(new Sheet.Option(on ? "Turn Off" : "Turn On", () -> setAddon(!on)));
+        a.sheet.show(addonLabel(), players ? "Shows your channels, movies and series in another player on this device, also among the sources of its own movies and series."
+                : "No player for Stremio addons is installed on this device.", o, 0);
+    }
+
+    private void setAddon(boolean on) {
+        AddonService.setEnabled(a, on);
+        trail[ADDON] = on ? "On" : "Off";
+        list.rebind(ADDON);
     }
 
     private void showHidden() {

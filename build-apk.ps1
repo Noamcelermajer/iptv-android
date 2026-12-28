@@ -6,7 +6,7 @@ $BuildDir    = Join-Path $ProjectRoot "build"
 $DistDir     = Join-Path $ProjectRoot "dist"
 
 $JdkBin      = "C:\Program Files\Microsoft\jdk-17.0.20.101-hotspot\bin"
-$SdkRoot     = "C:\Android\Sdk"
+$SdkRoot     = @($env:ANDROID_HOME, "$env:LOCALAPPDATA\Android\Sdk", "C:\Android\Sdk") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 $BuildTools  = Join-Path $SdkRoot "build-tools\37.0.0"
 $PlatformDir = Join-Path $SdkRoot "platforms\android-36"
 
@@ -138,8 +138,8 @@ if (Test-Path $UnalignedApk) { Remove-Item -Force $UnalignedApk }
     --java (Join-Path $BuildDir "gen") `
     --min-sdk-version 26 `
     --target-sdk-version 35 `
-    --version-code 2 `
-    --version-name "2.0.0" `
+    --version-code 5 `
+    --version-name "2.3.0" `
     --auto-add-overlay `
     $ResZip
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed with exit code $LASTEXITCODE" }

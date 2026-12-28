@@ -78,6 +78,19 @@ final class Epg {
         return null;
     }
 
+    /** What is cached, else fetched here and now. Blocks: only for threads that may wait for the network. */
+    static Show[] load(long id) {
+        Show[] s = peek(id);
+        if (s != null) return s;
+        s = fetch(id);
+        if (s == null) return NONE;
+        Entry e = new Entry();
+        e.shows = s;
+        e.fetched = System.currentTimeMillis();
+        synchronized (cache) { cache.put(id, e); }
+        return s;
+    }
+
     private static void work() {
         while (true) {
             final long id;

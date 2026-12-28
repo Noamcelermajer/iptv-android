@@ -39,7 +39,7 @@ final class Episode {
 final class Details {
     String plot = "", cast = "", director = "", genre = "", year = "", backdrop, poster, ext;
     float rating;
-    long durMs;
+    long durMs, tmdb;
     final ArrayList<Integer> seasons = new ArrayList<>();
     final ArrayList<Episode> episodes = new ArrayList<>();
 
@@ -96,6 +96,11 @@ final class Xtream {
     private static String path(String type, long id, String ext) {
         return server() + "/" + type + "/" + enc(App.prefs.getString("user", "")) + "/"
                 + enc(App.prefs.getString("pass", "")) + "/" + id + "." + ext;
+    }
+
+    /** "ts" or "m3u8": what was chosen in Settings, else what the subscription allows. */
+    static String liveFormat() {
+        return App.prefs.getString("live_fmt", App.prefs.getBoolean("acct_ts", true) ? "ts" : "m3u8");
     }
 
     static String liveUrl(long id, String fmt) { return path("live", id, fmt); }
@@ -355,6 +360,18 @@ final class Xtream {
                 case "epg_channel_id":
                     it.epg = str(r);
                     break;
+                case "tmdb":
+                case "tmdb_id":
+                    it.tmdb = num(str(r));
+                    break;
+                case "year":
+                case "releaseDate":
+                case "releasedate":
+                case "release_date": {
+                    int v = Match.year(str(r));
+                    if (v > 0) it.year = v;
+                    break;
+                }
                 case "tv_archive":
                     it.arch = num(str(r)) > 0;
                     break;
@@ -481,6 +498,7 @@ final class Xtream {
         d.backdrop = pick(info, "backdrop_path", "backdrop");
         d.poster = pick(info, "movie_image", "cover_big", "cover");
         d.rating = flt(pick(info, "rating"));
+        d.tmdb = num(pick(info, "tmdb_id", "tmdb"));
     }
 
     private static void addEpisodes(Details d, JSONArray arr, int season) {

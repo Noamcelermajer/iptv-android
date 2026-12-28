@@ -20,6 +20,11 @@ final class Item {
     long added;
     float rating;
     boolean arch;
+    /** The id at The Movie Database and the year, where the provider's list says them. Only filled to be stored and by {@link Db#matching}. */
+    long tmdb;
+    int year;
+    /** How sure {@link Db#matching} is of it, as {@link Match} says it. */
+    int match;
 
     /** Pseudo-channels such as "##### SPORTS FHD #####" that only divide a list. */
     boolean divider() { return kind == App.LIVE && Names.divider(name); }
@@ -62,7 +67,7 @@ final class Db extends SQLiteOpenHelper {
     private static final String HIDDEN = "(SELECT id FROM catflag WHERE kind=? AND (hidden=1 OR goff=1))";
 
     Db(Context c) {
-        super(c, "library.db", null, 3);
+        super(c, "library.db", null, 4);
         setWriteAheadLoggingEnabled(true);
     }
 
@@ -71,7 +76,7 @@ final class Db extends SQLiteOpenHelper {
         d.execSQL("CREATE TABLE cat(kind INTEGER, id TEXT, name TEXT, pos INTEGER, PRIMARY KEY(kind,id)) WITHOUT ROWID");
         d.execSQL("CREATE TABLE catflag(kind INTEGER, id TEXT, hidden INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, goff INTEGER DEFAULT 0, PRIMARY KEY(kind,id)) WITHOUT ROWID");
         d.execSQL("CREATE TABLE item(kind INTEGER, id INTEGER, name TEXT, norm TEXT, icon TEXT, cat TEXT, num INTEGER, "
-                + "added INTEGER, rating REAL, ext TEXT, epg TEXT, arch INTEGER, PRIMARY KEY(kind,id)) WITHOUT ROWID");
+                + "added INTEGER, rating REAL, ext TEXT, epg TEXT, arch INTEGER, tmdb INTEGER, year INTEGER, PRIMARY KEY(kind,id)) WITHOUT ROWID");
         d.execSQL("CREATE INDEX item_cat ON item(kind,cat)");
         d.execSQL("CREATE INDEX item_added ON item(kind,added)");
         d.execSQL("CREATE INDEX item_num ON item(kind,num,name)");
@@ -85,6 +90,11 @@ final class Db extends SQLiteOpenHelper {
     public void onUpgrade(SQLiteDatabase d, int from, int to) {
         if (from < 2) d.execSQL("ALTER TABLE catflag ADD COLUMN goff INTEGER DEFAULT 0");
         if (from < 3) d.execSQL("CREATE INDEX IF NOT EXISTS item_num ON item(kind,num,name)");
+        // Filled with the next refresh of the library.
+        if (from < 4) {
+            d.execSQL("ALTER TABLE item ADD COLUMN tmdb INTEGER");
+            d.execSQL("ALTER TABLE item ADD COLUMN year INTEGER");
+        }
     }
 
     // ------------------------------------------------------------------ sync
@@ -106,6 +116,7 @@ final class Db extends SQLiteOpenHelper {
             d.setTransactionSuccessful();
         } finally {
             d.endTransaction();
+            catChanges++;
         }
     }
 
@@ -120,7 +131,7 @@ final class Db extends SQLiteOpenHelper {
             this.kind = kind;
             d.beginTransactionNonExclusive();
             d.delete("item", "kind=?", new String[]{String.valueOf(kind)});
-            st = d.compileStatement("INSERT OR REPLACE INTO item VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+            st = d.compileStatement("INSERT OR REPLACE INTO item VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
         }
 
         void add(Item it) {
@@ -136,6 +147,8 @@ final class Db extends SQLiteOpenHelper {
             bind(10, it.ext);
             bind(11, it.epg);
             st.bindLong(12, it.arch ? 1 : 0);
+            st.bindLong(13, it.tmdb);
+            st.bindLong(14, it.year);
             st.executeInsert();
             count++;
         }
@@ -149,6 +162,7 @@ final class Db extends SQLiteOpenHelper {
                 if (ok) d.setTransactionSuccessful();
             } finally {
                 d.endTransaction();
+                catChanges++;
             }
         }
     }
@@ -181,6 +195,7 @@ final class Db extends SQLiteOpenHelper {
         SQLiteDatabase d = getWritableDatabase();
         d.execSQL("INSERT OR IGNORE INTO catflag(kind,id) VALUES(?,?)", new Object[]{kind, id});
         d.execSQL("UPDATE catflag SET hidden=?, pinned=? WHERE kind=? AND id=?", new Object[]{hidden ? 1 : 0, pinned ? 1 : 0, kind, id});
+        catChanges++;
     }
 
     /** Re-derives which categories are switched off by the language, region and adult settings. */
@@ -207,6 +222,7 @@ final class Db extends SQLiteOpenHelper {
             d.setTransactionSuccessful();
         } finally {
             d.endTransaction();
+            catChanges++;
         }
     }
 
@@ -269,6 +285,80 @@ final class Db extends SQLiteOpenHelper {
         return query(kind, "SELECT " + COLS + " FROM item WHERE kind=? AND IFNULL(cat,'') NOT IN " + HIDDEN + order(kind), k, k);
     }
 
+    /** No channels: what only divides a list, and the places kept for an event while there is none. */
+    private static final String REAL = " AND name NOT LIKE '##%' AND name NOT LIKE '==%' AND name NOT LIKE '**%' AND name NOT LIKE '~~%' AND name NOT LIKE '%NO EVENT%' AND name NOT LIKE '%NO MATCH%'";
+
+    /** Counts the changes of the categories: new ones, hidden ones. */
+    volatile int catChanges;
+
+    /** One page of a category, or with no category of everything visible. Without the channels that are none. */
+    List<Item> page(int kind, String cat, int limit, int offset) {
+        String k = String.valueOf(kind);
+        String real = kind == App.LIVE ? REAL : "";
+        // (Many titles can have the same date. The newer of them has the higher id, and the index has them in this order.)
+        String end = real + (kind == App.LIVE ? order(kind) + ", id" : " ORDER BY added DESC, id DESC") + " LIMIT " + limit + " OFFSET " + offset;
+        String from = "SELECT " + COLS + " FROM item WHERE kind=? AND ";
+        return cat != null ? query(kind, from + "cat=?" + end, k, cat) : query(kind, from + "IFNULL(cat,'') NOT IN " + HIDDEN + end, k, k);
+    }
+
+    /** The channels of these categories by name: their ids. Without those that are none; of one that is there in several qualities the best. */
+    long[] byName(List<String> cats) {
+        ArrayList<Item> all = named(cats, "");
+        for (Item it : all) {
+            it.num = Places.picture(it.name);
+            it.name = Places.channel(it.name);
+        }
+        java.util.Collections.sort(all, (a, b) -> {
+            int by = a.name.compareTo(b.name);
+            return by != 0 ? by : a.num != b.num ? Long.compare(a.num, b.num) : Long.compare(a.id, b.id);
+        });
+        long[] ids = new long[all.size()];
+        int n = 0;
+        for (int i = 0; i < ids.length; i++) if (i == 0 || !all.get(i).name.equals(all.get(i - 1).name)) ids[n++] = all.get(i).id;
+        return java.util.Arrays.copyOf(ids, n);
+    }
+
+    /** A channel in all its qualities, the best first; only those of these categories. */
+    List<Item> qualities(Item of, List<String> cats) {
+        String channel = Places.channel(of.name);
+        ArrayList<Item> out = new ArrayList<>();
+        String word = "";
+        for (String w : Places.title(of.name).split("[^A-Za-z0-9]+")) if (w.length() > word.length()) word = w;
+        for (Item it : named(cats, " AND name LIKE '%" + word + "%'")) if (it.id == of.id || Places.channel(it.name).equals(channel)) out.add(it);
+        java.util.Collections.sort(out, (a, b) -> {
+            int by = Places.picture(a.name) - Places.picture(b.name);
+            return by != 0 ? by : Long.compare(a.id, b.id);
+        });
+        return out;
+    }
+
+    /** Only with their ids and names. */
+    private ArrayList<Item> named(List<String> cats, String and) {
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < cats.size(); i++) in.append(i == 0 ? "?" : ",?");
+        ArrayList<Item> all = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT id,name FROM item WHERE kind=0 AND cat IN (" + in + ")" + REAL + and, cats.toArray(new String[0]))) {
+            while (c.moveToNext()) {
+                Item it = new Item();
+                it.id = c.getLong(0);
+                it.name = c.getString(1);
+                all.add(it);
+            }
+        }
+        return all;
+    }
+
+    /** These items, in this order. */
+    List<Item> items(int kind, long[] ids) {
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < ids.length; i++) in.append(i == 0 ? "" : ",").append(ids[i]);
+        java.util.HashMap<Long, Item> found = new java.util.HashMap<>();
+        for (Item it : query(kind, "SELECT " + COLS + " FROM item WHERE kind=? AND id IN (" + in + ")", String.valueOf(kind))) found.put(it.id, it);
+        ArrayList<Item> out = new ArrayList<>();
+        for (long id : ids) if (found.containsKey(id)) out.add(found.get(id));
+        return out;
+    }
+
     List<Item> newest(int kind, int limit) {
         String k = String.valueOf(kind);
         return query(kind, "SELECT " + COLS + " FROM item WHERE kind=? AND IFNULL(cat,'') NOT IN " + HIDDEN
@@ -306,6 +396,36 @@ final class Db extends SQLiteOpenHelper {
                         + "ORDER BY CASE WHEN norm LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, "
                         + (kind == App.LIVE ? "num" : "added DESC") + " LIMIT " + limit,
                 String.valueOf(kind), "%" + q.replace(' ', '%') + "%", String.valueOf(kind), q + "%");
+    }
+
+    /** What the visible part of the library has of a film or series, newest first. {@link Item#match} says how sure that is. */
+    List<Item> matching(int kind, Match.Wanted w) {
+        String k = String.valueOf(kind);
+        ArrayList<Item> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT " + COLS + ",tmdb,year FROM item WHERE kind=? AND (norm LIKE ? OR tmdb=?) "
+                + "AND IFNULL(cat,'') NOT IN " + HIDDEN + " ORDER BY added DESC", new String[]{k, Match.like(w.title), String.valueOf(w.tmdb > 0 ? w.tmdb : -1), k})) {
+            while (c.moveToNext()) {
+                long tmdb = c.getLong(10);
+                int year = c.getInt(11);
+                int match = w.tmdb > 0 && tmdb == w.tmdb ? Match.YES : Match.of(c.getString(1), year, w);
+                // Another film of that title.
+                if (match != Match.YES && w.tmdb > 0 && tmdb > 0) match = Match.NO;
+                if (match == Match.NO) continue;
+                Item it = read(c, kind);
+                it.tmdb = tmdb;
+                it.year = year;
+                it.match = match;
+                out.add(it);
+            }
+        }
+        return out;
+    }
+
+    String catName(int kind, String id) {
+        if (id == null) return "";
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT name FROM cat WHERE kind=? AND id=?", new String[]{String.valueOf(kind), id})) {
+            return c.moveToFirst() ? c.getString(0) : "";
+        }
     }
 
     Item item(int kind, long id) {
@@ -437,5 +557,6 @@ final class Db extends SQLiteOpenHelper {
     void wipe() {
         SQLiteDatabase d = getWritableDatabase();
         for (String t : new String[]{"cat", "catflag", "item", "fav", "recent", "prog"}) d.execSQL("DELETE FROM " + t);
+        catChanges++;
     }
 }

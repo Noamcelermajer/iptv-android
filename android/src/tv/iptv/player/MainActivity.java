@@ -1,8 +1,12 @@
 package tv.iptv.player;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Gravity;
@@ -50,6 +54,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         App.init(this);
+        AddonService.startIfEnabled(this);
         getWindow().setBackgroundDrawable(new ColorDrawable(Ui.BG));
         immersive();
 
@@ -189,10 +194,62 @@ public class MainActivity extends Activity {
         if (!focusWhenReady) return;
         focusWhenReady = false;
         if (tabs.isFocused() && tab == HOME && stack.isEmpty() && !player.active() && !gate.visible()) focusContent();
-        // Ask once which languages matter; with 100,000+ titles in 30 languages this is what makes Home relevant.
-        if (!App.prefs.getBoolean("asked_langs", false) && !player.active() && !gate.visible()) {
+        if (!player.active() && !gate.visible()) App.ui.postDelayed(this::askOnce, 600);
+    }
+
+    /** The questions of a first start, one at a time: a player to add the library to, then the languages. */
+    private void askOnce() {
+        if (isFinishing() || player.active() || sheet.visible() || gate.visible()) return;
+        if (!App.prefs.getBoolean("asked_addon", false) && !AddonService.enabled()) {
+            List<Sheet.Option> o = addonPlayers(() -> AddonService.setEnabled(this, true));
+            if (!o.isEmpty()) {
+                App.prefs.edit().putBoolean("asked_addon", true).apply();
+                o.add(new Sheet.Option("Not Now", this::askOnce));
+                sheet.show("Watch in another player", "Your channels, movies and series can be shown in a player you already have. You can also do this later in Settings.", o, 0);
+                return;
+            }
+        }
+        // With 100,000+ titles in 30 languages this is what makes Home relevant.
+        if (!App.prefs.getBoolean("asked_langs", false)) {
             App.prefs.edit().putBoolean("asked_langs", true).apply();
-            App.ui.postDelayed(() -> { if (!player.active() && !sheet.visible()) groupSheet(false); }, 600);
+            groupSheet(false);
+        }
+    }
+
+    /** The players for Stremio addons on this device. */
+    List<String> addonPlayerNames() {
+        List<String> names = new ArrayList<>();
+        PackageManager pm = getPackageManager();
+        Intent link = new Intent(Intent.ACTION_VIEW, Uri.parse("stremio://127.0.0.1/manifest.json")).addCategory(Intent.CATEGORY_BROWSABLE);
+        for (ResolveInfo r : pm.queryIntentActivities(link, 0)) names.add(r.loadLabel(pm).toString());
+        return names;
+    }
+
+    /** "Add to" every player for Stremio addons on this device: the addon is turned on, and the player opens and asks to install it. */
+    List<Sheet.Option> addonPlayers(Runnable turnOn) {
+        List<Sheet.Option> o = new ArrayList<>();
+        final Intent link = new Intent(Intent.ACTION_VIEW, Uri.parse(AddonServer.installLink())).addCategory(Intent.CATEGORY_BROWSABLE);
+        PackageManager pm = getPackageManager();
+        for (final ResolveInfo r : pm.queryIntentActivities(link, 0)) {
+            o.add(new Sheet.Option("Add to " + r.loadLabel(pm), () -> {
+                turnOn.run();
+                openPlayer(new Intent(link).setClassName(r.activityInfo.packageName, r.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), 50);
+            }));
+        }
+        return o;
+    }
+
+    /** As soon as the addon answers: the player asks for it at once. */
+    private void openPlayer(Intent player, int tries) {
+        if (!AddonServer.listening) {
+            if (tries > 0) App.ui.postDelayed(() -> openPlayer(player, tries - 1), 100);
+            else toast("The addon did not start. Try again in Settings.");
+            return;
+        }
+        try {
+            startActivity(player);
+        } catch (RuntimeException e) {
+            toast("Could not open the player");
         }
     }
 
@@ -253,7 +310,7 @@ public class MainActivity extends Activity {
     boolean syncing() { return syncing; }
 
     String liveFormat() {
-        return App.prefs.getString("live_fmt", App.prefs.getBoolean("acct_ts", true) ? "ts" : "m3u8");
+        return Xtream.liveFormat();
     }
 
     /** Downloads the catalogue. Blocking shows a full-screen progress state; otherwise it runs quietly. */

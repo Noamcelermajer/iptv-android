@@ -23,6 +23,8 @@ series with a remote or by touch. No ads, no accounts, no tracking.
 - **Player** — channel zapping, last-channel recall, audio and subtitle tracks, picture modes,
   accelerated seeking, automatic next episode.
 - **Phone pairing** — scan a QR code on the TV to type your sign-in on your phone.
+- **Stremio addon**: use your channels, movies and series inside StreamDL or another player for
+  Stremio addons on the same device.
 - **Large libraries** — the catalogue is stored in SQLite; 150,000+ titles stay smooth on a 2 GB box.
 
 ## Requirements
@@ -76,6 +78,36 @@ or run `install-to-tv.bat` on Windows for a guided wireless install.
 | Movie playback | Left / Right | — | Seek (hold to accelerate) |
 | Movie playback | OK | Tap | Pause, show controls |
 
+## Use it as a Stremio addon
+
+The app can offer your library to other players on the same device through Stremio's addon protocol.
+
+1. Sign in to the IPTV app and let it load your library. It then offers **Add to StreamDL** (every
+   installed player that takes `stremio://` links is listed).
+2. Confirm the install in the player.
+
+The same choice is always in **Settings > Watch in StreamDL** (it carries the name of your player, or is
+called **Stremio Addon** when there are several or none).
+
+The player then has rows and filters for live TV, movies and series, search, programme information on
+channel pages, seasons and episodes. Hidden categories, languages, regions and the adult setting of the
+IPTV app apply there too. Favourites get their own rows; add the addon again after you mark the first one.
+
+Movies and series of the player's own lists get your versions among their sources: open a movie, and what
+your subscription has of it stands there as **IPTV**, next to the other addons. It is found by the movie's id
+at The Movie Database where your provider sends one, else by title and year. A translated title without that
+id is not found. To learn the title of an IMDb id, the addon asks Cinemeta, Stremio's public title list.
+
+Live channels come as one list for each country, read from the provider's category names ("EU | FR | NEWS"
+is the group News of France), with the channels by name. What belongs to no country is under VIP, under its
+region (Arabic, Africa) or under Other. A channel that is there as FHD, HEVC and SD stands in the list once, and has
+the others as sources. Placeholders without an event ("NO EVENT") are left out.
+
+The addon is off until you turn it on. While it is on, a small server runs on `127.0.0.1:7117`, also
+after a restart of the device. It cannot be reached from the network, and its address contains a random
+secret, because stream links include your subscription's username and password. The IPTV app must stay
+installed and signed in.
+
 ## Project layout
 
 ```
@@ -91,6 +123,8 @@ android/
     Xtream.java             Xtream Codes client and library sync
     Img.java, Epg.java      image cache and programme guide
     Qr.java                 QR encoder for phone pairing
+    Addon*.java             Stremio addon: answers, local HTTP server, service that keeps it running
+    Places.java             Which country and group a live category is, and how channels are sorted
 build-apk.ps1               aapt2 -> javac -> d8 -> zipalign -> apksigner
 ```
 
