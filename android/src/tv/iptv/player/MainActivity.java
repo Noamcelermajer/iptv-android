@@ -216,6 +216,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** The players for Stremio addons on this device. */
+    List<String> addonPlayerNames() {
+        List<String> names = new ArrayList<>();
+        PackageManager pm = getPackageManager();
+        Intent link = new Intent(Intent.ACTION_VIEW, Uri.parse("stremio://127.0.0.1/manifest.json")).addCategory(Intent.CATEGORY_BROWSABLE);
+        for (ResolveInfo r : pm.queryIntentActivities(link, 0)) names.add(r.loadLabel(pm).toString());
+        return names;
+    }
+
     /** "Add to" every player for Stremio addons on this device: the addon is turned on, and the player opens and asks to install it. */
     List<Sheet.Option> addonPlayers(Runnable turnOn) {
         List<Sheet.Option> o = new ArrayList<>();

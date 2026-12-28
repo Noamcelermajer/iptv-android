@@ -60,6 +60,12 @@ final class Groups {
         return name == null ? code : name;
     }
 
+    /** The language of a code ("EN"), or "" when it is none. */
+    static String language(String code) {
+        String name = LANG.get(code);
+        return name == null || "MULTISUB".equals(code) ? "" : name;
+    }
+
     /** Category name without the provider's bookkeeping: "VOD - ACTION [FR]" becomes "Action". */
     static String clean(int kind, String category) {
         if (category == null) return "";

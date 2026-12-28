@@ -25,7 +25,7 @@ import java.util.concurrent.Executors;
  * network reaches it, and every path starts with a random secret that other apps on the device do not know.
  */
 final class AddonServer {
-    static final String VERSION = "2.1.0";
+    static final String VERSION = "2.2.0";
     static final int PORT = 7117;
     private static final int HEAD_MAX = 32768;
 

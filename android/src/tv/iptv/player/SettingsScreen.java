@@ -44,7 +44,7 @@ final class SettingsScreen extends Screen {
             @Override public View create(RList l) { return new RowCell(a); }
 
             @Override public void bind(View v, int pos) {
-                ((RowCell) v).set(null, false, null, LABELS[pos], null, trail[pos], Glyph.NONE, -1);
+                ((RowCell) v).set(null, false, null, pos == ADDON ? addonLabel() : LABELS[pos], null, trail[pos], Glyph.NONE, -1);
             }
 
             @Override public void state(View v, float f, boolean sel) { ((RowCell) v).state(f, false); }
@@ -200,12 +200,18 @@ final class SettingsScreen extends Screen {
         }
     }
 
+    /** The player's own name, where there is one: who looks for it does not think of an addon. */
+    private String addonLabel() {
+        List<String> players = a.addonPlayerNames();
+        return players.size() == 1 ? "Watch in " + players.get(0) : LABELS[ADDON];
+    }
+
     private void showAddon() {
         List<Sheet.Option> o = a.addonPlayers(() -> setAddon(true));
         boolean players = !o.isEmpty();
         boolean on = AddonService.enabled();
         o.add(new Sheet.Option(on ? "Turn Off" : "Turn On", () -> setAddon(!on)));
-        a.sheet.show("Stremio Addon", players ? "Shows your channels, movies and series in another player on this device."
+        a.sheet.show(addonLabel(), players ? "Shows your channels, movies and series in another player on this device, also among the sources of its own movies and series."
                 : "No player for Stremio addons is installed on this device.", o, 0);
     }
 

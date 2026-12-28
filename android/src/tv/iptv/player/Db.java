@@ -20,6 +20,11 @@ final class Item {
     long added;
     float rating;
     boolean arch;
+    /** The id at The Movie Database and the year, where the provider's list says them. Only filled to be stored and by {@link Db#matching}. */
+    long tmdb;
+    int year;
+    /** How sure {@link Db#matching} is of it, as {@link Match} says it. */
+    int match;
 
     /** Pseudo-channels such as "##### SPORTS FHD #####" that only divide a list. */
     boolean divider() { return kind == App.LIVE && Names.divider(name); }
@@ -62,7 +67,7 @@ final class Db extends SQLiteOpenHelper {
     private static final String HIDDEN = "(SELECT id FROM catflag WHERE kind=? AND (hidden=1 OR goff=1))";
 
     Db(Context c) {
-        super(c, "library.db", null, 3);
+        super(c, "library.db", null, 4);
         setWriteAheadLoggingEnabled(true);
     }
 
@@ -71,7 +76,7 @@ final class Db extends SQLiteOpenHelper {
         d.execSQL("CREATE TABLE cat(kind INTEGER, id TEXT, name TEXT, pos INTEGER, PRIMARY KEY(kind,id)) WITHOUT ROWID");
         d.execSQL("CREATE TABLE catflag(kind INTEGER, id TEXT, hidden INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, goff INTEGER DEFAULT 0, PRIMARY KEY(kind,id)) WITHOUT ROWID");
         d.execSQL("CREATE TABLE item(kind INTEGER, id INTEGER, name TEXT, norm TEXT, icon TEXT, cat TEXT, num INTEGER, "
-                + "added INTEGER, rating REAL, ext TEXT, epg TEXT, arch INTEGER, PRIMARY KEY(kind,id)) WITHOUT ROWID");
+                + "added INTEGER, rating REAL, ext TEXT, epg TEXT, arch INTEGER, tmdb INTEGER, year INTEGER, PRIMARY KEY(kind,id)) WITHOUT ROWID");
         d.execSQL("CREATE INDEX item_cat ON item(kind,cat)");
         d.execSQL("CREATE INDEX item_added ON item(kind,added)");
         d.execSQL("CREATE INDEX item_num ON item(kind,num,name)");
@@ -85,6 +90,11 @@ final class Db extends SQLiteOpenHelper {
     public void onUpgrade(SQLiteDatabase d, int from, int to) {
         if (from < 2) d.execSQL("ALTER TABLE catflag ADD COLUMN goff INTEGER DEFAULT 0");
         if (from < 3) d.execSQL("CREATE INDEX IF NOT EXISTS item_num ON item(kind,num,name)");
+        // Filled with the next refresh of the library.
+        if (from < 4) {
+            d.execSQL("ALTER TABLE item ADD COLUMN tmdb INTEGER");
+            d.execSQL("ALTER TABLE item ADD COLUMN year INTEGER");
+        }
     }
 
     // ------------------------------------------------------------------ sync
@@ -120,7 +130,7 @@ final class Db extends SQLiteOpenHelper {
             this.kind = kind;
             d.beginTransactionNonExclusive();
             d.delete("item", "kind=?", new String[]{String.valueOf(kind)});
-            st = d.compileStatement("INSERT OR REPLACE INTO item VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+            st = d.compileStatement("INSERT OR REPLACE INTO item VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
         }
 
         void add(Item it) {
@@ -136,6 +146,8 @@ final class Db extends SQLiteOpenHelper {
             bind(10, it.ext);
             bind(11, it.epg);
             st.bindLong(12, it.arch ? 1 : 0);
+            st.bindLong(13, it.tmdb);
+            st.bindLong(14, it.year);
             st.executeInsert();
             count++;
         }
@@ -315,6 +327,36 @@ final class Db extends SQLiteOpenHelper {
                         + "ORDER BY CASE WHEN norm LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, "
                         + (kind == App.LIVE ? "num" : "added DESC") + " LIMIT " + limit,
                 String.valueOf(kind), "%" + q.replace(' ', '%') + "%", String.valueOf(kind), q + "%");
+    }
+
+    /** What the visible part of the library has of a film or series, newest first. {@link Item#match} says how sure that is. */
+    List<Item> matching(int kind, Match.Wanted w) {
+        String k = String.valueOf(kind);
+        ArrayList<Item> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT " + COLS + ",tmdb,year FROM item WHERE kind=? AND (norm LIKE ? OR tmdb=?) "
+                + "AND IFNULL(cat,'') NOT IN " + HIDDEN + " ORDER BY added DESC", new String[]{k, Match.like(w.title), String.valueOf(w.tmdb > 0 ? w.tmdb : -1), k})) {
+            while (c.moveToNext()) {
+                long tmdb = c.getLong(10);
+                int year = c.getInt(11);
+                int match = w.tmdb > 0 && tmdb == w.tmdb ? Match.YES : Match.of(c.getString(1), year, w);
+                // Another film of that title.
+                if (match != Match.YES && w.tmdb > 0 && tmdb > 0) match = Match.NO;
+                if (match == Match.NO) continue;
+                Item it = read(c, kind);
+                it.tmdb = tmdb;
+                it.year = year;
+                it.match = match;
+                out.add(it);
+            }
+        }
+        return out;
+    }
+
+    String catName(int kind, String id) {
+        if (id == null) return "";
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT name FROM cat WHERE kind=? AND id=?", new String[]{String.valueOf(kind), id})) {
+            return c.moveToFirst() ? c.getString(0) : "";
+        }
     }
 
     Item item(int kind, long id) {

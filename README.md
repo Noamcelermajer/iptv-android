@@ -86,11 +86,17 @@ The app can offer your library to other players on the same device through Strem
    installed player that takes `stremio://` links is listed).
 2. Confirm the install in the player.
 
-The same choice is always in **Settings > Stremio Addon**.
+The same choice is always in **Settings > Watch in StreamDL** (it carries the name of your player, or is
+called **Stremio Addon** when there are several or none).
 
 The player then has rows and filters for live TV, movies and series, search, programme information on
 channel pages, seasons and episodes. Hidden categories, languages, regions and the adult setting of the
 IPTV app apply there too. Favourites get their own rows; add the addon again after you mark the first one.
+
+Movies and series of the player's own lists get your versions among their sources: open a movie, and what
+your subscription has of it stands there as **IPTV**, next to the other addons. It is found by the movie's id
+at The Movie Database where your provider sends one, else by title and year. A translated title without that
+id is not found. To learn the title of an IMDb id, the addon asks Cinemeta, Stremio's public title list.
 
 The addon is off until you turn it on. While it is on, a small server runs on `127.0.0.1:7117`, also
 after a restart of the device. It cannot be reached from the network, and its address contains a random

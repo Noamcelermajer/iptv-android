@@ -8,18 +8,23 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 /**
  * The library as a Stremio addon: catalogues, details and stream links in the JSON of Stremio's addon protocol.
  * It answers from the same database as the app, so hidden categories, languages and adult settings apply here too.
- * {@link AddonServer} puts it on HTTP.
+ * Films and series of the players' own lists (by their IMDb id) are looked up in the library too, so that what the
+ * subscription has of them stands among the other addons' streams. {@link AddonServer} puts it on HTTP.
  */
 final class Addon {
     static final int PAGE = 100;
@@ -28,6 +33,12 @@ final class Addon {
     private static final String[] PREFIX = {LIVE_ID, MOVIE_ID, SERIES_ID};
     private static final String LIBRARY = "iptv-library", FAVOURITES = "iptv-favourites";
     private static final long STALE = 12 * 3600000L, RETRY = 30 * 60000L;
+    /** Where the players' lists come from: it says which title an IMDb id is. */
+    private static final String TITLES = "https://v3-cinemeta.strem.io/meta/";
+    private static final Pattern IMDB = Pattern.compile("tt\\d{5,10}");
+    /** Of one title: versions in the answer, and how many the provider is asked about, for how long. */
+    private static final int VERSIONS = 12, ASKED = 6;
+    private static final long PATIENCE = 6000, KEPT = 3600000L;
 
     private static final AtomicBoolean refreshing = new AtomicBoolean();
     private static volatile long refreshTried;
@@ -92,7 +103,7 @@ final class Addon {
                 .put("resources", new JSONArray()
                         .put("catalog")
                         .put(new JSONObject().put("name", "meta").put("types", types).put("idPrefixes", prefixes))
-                        .put(new JSONObject().put("name", "stream").put("types", types).put("idPrefixes", prefixes)))
+                        .put(new JSONObject().put("name", "stream").put("types", types).put("idPrefixes", new JSONArray().put("iptv:").put("tt"))))
                 .put("catalogs", catalogs);
     }
 
@@ -255,8 +266,9 @@ final class Addon {
 
     // -------------------------------------------------------------- streams
 
-    private static JSONObject streams(int kind, String id) throws JSONException {
+    private static JSONObject streams(int kind, String id) throws Exception {
         JSONArray out = new JSONArray();
+        if (id.startsWith("tt")) return new JSONObject().put("streams", App.signedIn() ? known(kind, id.split(":")) : out);
         if (App.signedIn() && id.startsWith(EPISODE_ID)) {
             String[] p = id.substring(EPISODE_ID.length()).split(":");
             if (p.length == 3 && Xtream.num(p[1]) > 0 && p[2].matches("[A-Za-z0-9]{1,8}")) {
@@ -275,6 +287,149 @@ final class Addon {
             out.put(stream(ext.toUpperCase(Locale.ROOT), Xtream.vodUrl(it.id, ext), null));
         }
         return new JSONObject().put("streams", out);
+    }
+
+    /** What the library has of a film ("tt15239678") or an episode ("tt0903747", "1", "2") that a player knows by its IMDb id. */
+    private static JSONArray known(int kind, String[] id) throws Exception {
+        JSONArray out = new JSONArray();
+        boolean film = kind == App.VOD && id.length == 1, episode = kind == App.SERIES && id.length == 3;
+        if (!film && !episode || !IMDB.matcher(id[0]).matches()) return out;
+        refreshIfStale();
+        Match.Wanted wanted = wanted(kind, id[0]);
+        if (wanted == null) return out;
+        List<Item> all = App.db.matching(kind, wanted);
+        // An episode's number is only in the details. Of a film they are asked for where the list does not say the year.
+        Map<Long, Details> details = details(all, episode);
+        int best = Match.NO;
+        for (Item it : all) {
+            Details d = details.get(it.id);
+            if (it.match != Match.YES && d != null) {
+                if (d.tmdb > 0 && wanted.tmdb > 0) it.match = d.tmdb == wanted.tmdb ? Match.YES : Match.NO;
+                else it.match = Match.of(it.name, it.year > 0 ? it.year : Match.year(d.year), wanted);
+            }
+            best = Math.max(best, it.match);
+        }
+        ArrayList<Item> chosen = new ArrayList<>();
+        // The same title of the year before is another film, if there is one of the very year.
+        for (Item it : all) if (it.match != Match.NO && it.match == best) chosen.add(it);
+        HashMap<Long, String> labels = new HashMap<>();
+        for (Item it : chosen) labels.put(it.id, it.name + " " + App.db.catName(kind, it.cat));
+        chosen.sort((a, b) -> height(labels.get(b.id)) - height(labels.get(a.id)));
+        for (Item it : chosen) {
+            if (out.length() >= VERSIONS) break;
+            String quality = height(labels.get(it.id)) == 2160 ? "4K" : height(labels.get(it.id)) > 0 ? height(labels.get(it.id)) + "p" : "";
+            if (film) {
+                String ext = ext(it.ext);
+                out.put(version(it, quality, "", ext, Xtream.vodUrl(it.id, ext), null));
+                continue;
+            }
+            Details d = details.get(it.id);
+            if (d == null) continue;
+            for (Episode e : d.episodes) {
+                if (e.season != Xtream.num(id[1]) || e.num != Xtream.num(id[2])) continue;
+                String ext = ext(e.ext);
+                out.put(version(it, quality, e.label(), ext, Xtream.episodeUrl(e.id, ext), "iptv-" + it.id));
+                break;
+            }
+        }
+        return out;
+    }
+
+    private static String ext(String ext) { return ext == null || !ext.matches("[A-Za-z0-9]{1,8}") ? "mp4" : ext; }
+
+    private static final Pattern P2160 = Pattern.compile("(?i)\\b(4k|uhd|2160p?)\\b"), P1080 = Pattern.compile("(?i)\\b(fhd|1080p?)\\b"), P720 = Pattern.compile("(?i)\\b720p?\\b");
+
+    /** The lines of the picture as the name or the category says it, or 0. */
+    private static int height(String label) {
+        return P2160.matcher(label).find() ? 2160 : P1080.matcher(label).find() ? 1080 : P720.matcher(label).find() ? 720 : 0;
+    }
+
+    /** The name as the provider wrote it, so that it can be seen which one it is, then what is known of the file. */
+    private static JSONObject version(Item it, String quality, String episode, String ext, String url, String binge) throws JSONException {
+        String language = Groups.of(it.kind, App.db.catName(it.kind, it.cat));
+        if (language.isEmpty()) language = Names.tag(it.name);
+        language = Groups.language(language);
+        StringBuilder sb = new StringBuilder(it.name).append('\n');
+        for (String part : new String[]{episode, language, ext.toUpperCase(Locale.ROOT)}) {
+            if (!part.isEmpty()) sb.append(sb.charAt(sb.length() - 1) == '\n' ? "" : "  ·  ").append(part);
+        }
+        JSONObject o = stream(sb.toString(), url, binge);
+        return quality.isEmpty() ? o : o.put("name", "IPTV\n" + quality);
+    }
+
+    private static final Map<String, Match.Wanted> titles = kept(200);
+    private static final Map<Long, Details> series = kept(6);
+    private static long seriesSince;
+    private static int seriesOf;
+
+    private static <K, V> Map<K, V> kept(int most) {
+        return new LinkedHashMap<K, V>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<K, V> eldest) { return size() > most; }
+        };
+    }
+
+    /** The title and year of an IMDb id. Null: nobody knows it. */
+    private static Match.Wanted wanted(int kind, String imdb) throws Exception {
+        synchronized (titles) {
+            Match.Wanted w = titles.get(imdb);
+            if (w != null) return w;
+        }
+        JSONObject meta = new JSONObject(Xtream.text(TITLES + TYPES[kind] + "/" + imdb + ".json", 10000)).optJSONObject("meta");
+        String name = meta == null ? "" : meta.optString("name", "");
+        if (name.isEmpty()) return null;
+        int year = Match.year(meta.optString("releaseInfo", ""));
+        if (year == 0) year = Match.year(meta.optString("released", ""));
+        Match.Wanted w = new Match.Wanted(name, year, meta.optLong("moviedb_id", 0));
+        synchronized (titles) {
+            titles.put(imdb, w);
+        }
+        return w;
+    }
+
+    /** The details of the first few that need them, asked for side by side. Who does not answer in time is not in it. */
+    private static Map<Long, Details> details(List<Item> items, boolean all) throws InterruptedException {
+        final HashMap<Long, Details> out = new HashMap<>();
+        ArrayList<Item> ask = new ArrayList<>();
+        final int of = Xtream.epoch;
+        synchronized (series) {
+            if (seriesOf != of || System.currentTimeMillis() - seriesSince > KEPT) {
+                series.clear();
+                seriesSince = System.currentTimeMillis();
+                seriesOf = of;
+            }
+            // The surest first.
+            for (int sure = Match.YES; sure > Match.NO; sure--) {
+                for (Item it : items) {
+                    if (it.match != sure || !all && sure == Match.YES) continue;
+                    Details d = all ? series.get(it.id) : null;
+                    if (d != null) out.put(it.id, d);
+                    else if (ask.size() < ASKED) ask.add(it);
+                }
+            }
+        }
+        final CountDownLatch open = new CountDownLatch(ask.size());
+        for (Item it : ask) {
+            App.net(() -> {
+                try {
+                    Details d = Xtream.details(it);
+                    synchronized (out) {
+                        out.put(it.id, d);
+                    }
+                    if (all) synchronized (series) {
+                        if (seriesOf == of) series.put(it.id, d);
+                    }
+                } catch (Exception e) {
+                    Log.w(Xtream.TAG, "addon details failed: " + e.getClass().getSimpleName());
+                } finally {
+                    open.countDown();
+                }
+            });
+        }
+        open.await(PATIENCE, TimeUnit.MILLISECONDS);
+        synchronized (out) {
+            return new HashMap<>(out);
+        }
     }
 
     /** Only "description": to stremio-core "title" is the same field, and both together an error. */
